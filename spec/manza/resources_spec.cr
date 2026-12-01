@@ -56,8 +56,8 @@ describe "Invoices" do
         customer_id: fixture_id("MANZA_FIXTURE_CUSTOMER_ID"),
         account_id: fixture_id("MANZA_FIXTURE_ACCOUNT_ID"),
         currency_code: "MAD",
-        issue_date: "2026-11-14",
-        due_date: "2026-12-14",
+        issue_date: "2026-12-01",
+        due_date: "2026-12-31",
         generate_payment_link: true,
         items: [
           {description: "SDK fixture line", quantity: 1, unit_price: "100.00"},
@@ -118,6 +118,29 @@ describe "Invoices" do
     end
   end
 
+  # A reference holds at most 64 characters; a longer one is refused and
+  # nothing is created.
+  it "raises a validation error with param reference on a reference over 64 characters" do
+    with_replay("invoices/create_long_reference") do |client|
+      error = expect_raises(Manza::Error) do
+        client.invoices.create(
+          customer_id: fixture_id("MANZA_FIXTURE_CUSTOMER_ID"),
+          account_id: fixture_id("MANZA_FIXTURE_ACCOUNT_ID"),
+          currency_code: "MAD",
+          issue_date: "2026-12-01",
+          due_date: "2026-12-31",
+          reference: "R" * 65,
+          items: [
+            {description: "SDK fixture line", quantity: 1, unit_price: "100.00"},
+          ]
+        )
+      end
+      error.status.should eq(422)
+      error.kind.should eq("validation")
+      error.param.should eq("reference")
+    end
+  end
+
   it "updates an invoice's account, notes and payment link" do
     with_replay("invoices/update") do |client|
       response = client.invoices.update(
@@ -157,6 +180,14 @@ describe "PaymentLinks" do
       client.payment_links.cancel(fixture_id("MANZA_FIXTURE_CANCELLABLE_PAYMENT_LINK_ID"))
     end
   end
+
+  # Read-only, so it can share the get cassette.
+  it "passes reversed_amount through" do
+    with_replay("payment_links/get") do |client|
+      response = client.payment_links.get(fixture_id("MANZA_FIXTURE_PAYMENT_LINK_ID"))
+      response.body["reversed_amount"].as_s?.should_not be_nil
+    end
+  end
 end
 
 describe "CheckoutSessions" do
@@ -184,6 +215,15 @@ describe "CheckoutSessions" do
       response.body["id"].as_s?.should_not be_nil
     end
   end
+
+  # Read-only, so it can share the get cassette. The fixture session is
+  # never paid: its `transaction`, and so `transaction.reversals`, is nil.
+  it "passes reversed_amount through" do
+    with_replay("checkout_sessions/get") do |client|
+      response = client.checkout_sessions.get(fixture_id("MANZA_FIXTURE_CHECKOUT_SESSION_ID"))
+      response.body["reversed_amount"].as_s?.should_not be_nil
+    end
+  end
 end
 
 describe "WebhookEndpoints" do
@@ -192,6 +232,174 @@ describe "WebhookEndpoints" do
       client.webhook_endpoints.list
       client.webhook_endpoints.get(fixture_id("MANZA_FIXTURE_WEBHOOK_ID"))
     end
+  end
+
+  # The seeded endpoint has no failed delivery yet (one fails only after
+  # ~28h of retries), so this records the answer's shape with count 0.
+  it "answers retry_failed with 202 queued and the count it queued" do
+    with_replay("webhook_endpoints/retry_failed") do |client|
+      response = client.webhook_endpoints.retry_failed(fixture_id("MANZA_FIXTURE_WEBHOOK_ID"))
+      response.status.should eq(202)
+      response.body.should eq(JSON.parse(%({"status":"queued","count":0})))
+    end
+  end
+
+  it "raises a state_error on retry_failed for a disabled endpoint" do
+    with_replay("webhook_endpoints/retry_failed_disabled") do |client|
+      error = expect_raises(Manza::Error) do
+        client.webhook_endpoints.retry_failed(fixture_id("MANZA_FIXTURE_DISABLED_WEBHOOK_ID"))
+      end
+      error.status.should eq(422)
+      error.kind.should eq("validation")
+      error.type.should eq("state_error")
+    end
+  end
+end
+
+# The seed sends a test ping to MANZA_FIXTURE_WEBHOOK_ID (an example.com URL)
+# and keeps its delivery id. A delivery fails only after its last retry,
+# about 28h later, so at record time it is pending or succeeded: the retry
+# cassette records the refusal, not the 202.
+describe "WebhookDeliveries" do
+  it "lists the endpoint's deliveries as a Page" do
+    with_replay("webhook_deliveries/list") do |client|
+      page = client.webhook_deliveries.list(fixture_id("MANZA_FIXTURE_WEBHOOK_ID"), limit: 10)
+      page.should be_a(Manza::Page)
+      delivery = page.data.find { |d| d["id"].as_s? == fixture_id("MANZA_FIXTURE_WEBHOOK_DELIVERY_ID") }
+      delivery = delivery.should_not be_nil
+      delivery["endpoint_id"].as_s?.should eq(fixture_id("MANZA_FIXTURE_WEBHOOK_ID"))
+      delivery["event_type"].as_s?.should_not be_nil
+      delivery["status"].as_s?.should_not be_nil
+      delivery["attempts"].as_i?.should_not be_nil
+      delivery["max_attempts"].as_i?.should_not be_nil
+      delivery.as_h.has_key?("payload").should be_false
+    end
+  end
+
+  it "raises a validation error with param status on an unknown status" do
+    with_replay("webhook_deliveries/list_invalid_status") do |client|
+      error = expect_raises(Manza::Error) do
+        client.webhook_deliveries.list(fixture_id("MANZA_FIXTURE_WEBHOOK_ID"), status: "bounced")
+      end
+      error.status.should eq(400)
+      error.kind.should eq("validation")
+      error.param.should eq("status")
+    end
+  end
+
+  it "gets the delivery with its payload and response body" do
+    with_replay("webhook_deliveries/get") do |client|
+      response = client.webhook_deliveries.get(fixture_id("MANZA_FIXTURE_WEBHOOK_DELIVERY_ID"))
+      response.body["id"].as_s?.should eq(fixture_id("MANZA_FIXTURE_WEBHOOK_DELIVERY_ID"))
+      response.body["payload"].as_h?.should_not be_nil
+      response.body.as_h.has_key?("response_body").should be_true
+    end
+  end
+
+  it "raises a state_error when retrying a delivery that has not failed" do
+    with_replay("webhook_deliveries/retry_not_failed") do |client|
+      error = expect_raises(Manza::Error) do
+        client.webhook_deliveries.retry(fixture_id("MANZA_FIXTURE_WEBHOOK_DELIVERY_ID"))
+      end
+      error.status.should eq(422)
+      error.kind.should eq("validation")
+      error.type.should eq("state_error")
+      error.message.should eq("Only failed deliveries can be retried")
+    end
+  end
+
+  # A failed delivery cannot be recorded (see above); the request shape and
+  # the 202 body follow getmanza/app spec/requests/api/webhook_deliveries_spec.rb.
+  it "posts to the delivery's retry path and returns the queued answer" do
+    with_stub(202, %({"delivery_id":"dlv 1","status":"queued"})) do |stub|
+      response = stub.client.webhook_deliveries.retry("dlv 1")
+      stub.last_method.should eq("POST")
+      stub.last_resource.should eq("/api/webhook_deliveries/dlv%201/retry")
+      response.status.should eq(202)
+      response.body.should eq(JSON.parse(%({"delivery_id":"dlv 1","status":"queued"})))
+    end
+  end
+end
+
+# Listen sessions (beta). There is no list endpoint, so teardown cannot find
+# a session: every example that opens one closes it in the same cassette
+# (an entity holds at most 10 open sessions, each for 12 hours). The stream
+# itself is specced against a local socket in webhook_listener_stream_spec.cr.
+describe "WebhookListeners" do
+  it "opens a listen session with a stream URL and the key's listen secret" do
+    with_replay("webhook_listeners/create") do |client|
+      response = client.webhook_listeners.create(events: ["payment_link.paid"], authorizer: false)
+      begin
+        response.status.should eq(201)
+        response.body["id"].as_s?.should_not be_nil
+        response.body["events"].should eq(JSON.parse(%(["payment_link.paid"])))
+        response.body["authorizer"].as_bool?.should eq(false)
+        response.body["expires_at"].as_s?.should_not be_nil
+        response.body["signing_secret"].as_s?.should_not be_nil
+        response.body["stream_url"].as_s.should match(%r{/api/webhook_listeners/stream/.+\z})
+      ensure
+        client.webhook_listeners.close(response.body["id"].as_s)
+      end
+    end
+  end
+
+  it "closes the session" do
+    with_replay("webhook_listeners/close") do |client|
+      id = client.webhook_listeners.create.body["id"].as_s
+      client.webhook_listeners.close(id).status.should eq(204)
+    end
+  end
+
+  it "sends an empty events list (every event) and authorizer false by default" do
+    with_stub(201) do |stub|
+      stub.client.webhook_listeners.create
+      stub.last_method.should eq("POST")
+      stub.last_resource.should eq("/api/webhook_listeners")
+      stub.last_body.should eq(%({"events":[],"authorizer":false}))
+    end
+  end
+
+  it "names the scope every listen call needs" do
+    Manza::Resources::WebhookListeners::SCOPE.should eq("webhook_listeners:write")
+  end
+
+  it "reads the stream_url of the create response, as its body, the Response or the URL itself" do
+    closed_frame = SseStubServer.frame(event: "listener_closed", data: %({"id":"whl_1","reason":"revoked"}))
+    path = "/api/webhook_listeners/stream/signed-token"
+    with_sse_server(SseStubServer.stream(closed_frame), SseStubServer.stream(closed_frame), SseStubServer.stream(closed_frame)) do |server|
+      client = Manza::Client.new(api_key: "sk_test_stream", base_url: server.url)
+      body = JSON.parse(%({"stream_url":#{path.to_json}}))
+      response = Manza::Response.new(201, nil, body, body.to_json)
+
+      results = [
+        client.webhook_listeners.stream(body) { },
+        client.webhook_listeners.stream(response) { },
+        client.webhook_listeners.stream(path) { },
+      ]
+
+      results.should eq([Manza::ListenerClosed.new("whl_1", "revoked")] * 3)
+      server.requests.map(&.path).should eq([path] * 3)
+    end
+  end
+end
+
+describe "WebhookEvents" do
+  it "names the reversal events" do
+    {
+      Manza::WebhookEvents::PAYMENT_LINK_REFUNDED           => "payment_link.refunded",
+      Manza::WebhookEvents::PAYMENT_LINK_CHARGED_BACK       => "payment_link.charged_back",
+      Manza::WebhookEvents::PAYMENT_LINK_DISPUTE_OPENED     => "payment_link.dispute_opened",
+      Manza::WebhookEvents::CHECKOUT_SESSION_REFUNDED       => "checkout_session.refunded",
+      Manza::WebhookEvents::CHECKOUT_SESSION_CHARGED_BACK   => "checkout_session.charged_back",
+      Manza::WebhookEvents::CHECKOUT_SESSION_DISPUTE_OPENED => "checkout_session.dispute_opened",
+    }.each { |constant, name| constant.should eq(name) }
+  end
+
+  it "names the known reversal kind, status and resolution values as open strings" do
+    {Manza::Reversal::KIND_REFUND, Manza::Reversal::KIND_CHARGEBACK}.should eq({"refund", "chargeback"})
+    {Manza::Reversal::STATUS_PENDING, Manza::Reversal::STATUS_COMPLETED, Manza::Reversal::STATUS_CANCELLED}
+      .should eq({"pending", "completed", "cancelled"})
+    Manza::Reversal::RESOLUTION_WON.should eq("won")
   end
 end
 

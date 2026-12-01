@@ -1,6 +1,8 @@
 module Manza
   module Resources
-    # Standalone payment links (not attached to an invoice).
+    # Standalone payment links (not attached to an invoice). Responses
+    # carry `reversed_amount`, a decimal string: what refunds and
+    # chargebacks took back from the link's payments.
     class PaymentLinks < Base
       # GET /api/payment_links
       def list(status : String? = nil, link_type : String? = nil,

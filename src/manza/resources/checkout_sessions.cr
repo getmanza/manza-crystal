@@ -3,7 +3,9 @@ module Manza
     # One-off hosted checkout sessions. No list, update, or delete;
     # sessions are created and inspected by id. Status is one of `open`,
     # `processing`, `clearing`, `complete`, `expired`. Responses carry
-    # `settled_at` and the paying `transaction`.
+    # `settled_at`, `reversed_amount` (a decimal string: what refunds and
+    # chargebacks took back) and, once paid, the `transaction`, whose
+    # `reversals` lists each refund or chargeback (see `Manza::Reversal`).
     class CheckoutSessions < Base
       # POST /api/checkout_sessions
       #

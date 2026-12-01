@@ -51,7 +51,76 @@ account = client.beneficiaries.create_external_account(
   beneficiary.body["id"].as_s, account_number: "0123456789"
 )
 client.payee_trust_requests.create([account.body["id"].as_s])
+
+# Webhook deliveries and their retries.
+client.webhook_deliveries.list(endpoint_id, status: "failed") # an endpoint's deliveries, a Manza::Page
+client.webhook_deliveries.get(delivery_id)                    # adds payload and response_body
+client.webhook_deliveries.retry(delivery_id)                  # 202; a delivery that has not failed raises (state_error)
+client.webhook_endpoints.retry_failed(endpoint_id)            # 202 {status: "queued", count}: failed deliveries of the last 7 days
 ```
+
+`event_type` is an open string. `Manza::WebhookEvents` names the reversal
+events (`PAYMENT_LINK_REFUNDED`, `CHECKOUT_SESSION_CHARGED_BACK`, …; the
+`*_DISPUTE_OPENED` ones are South Africa only, and every one is sent only to an
+endpoint that subscribes to it by name). Their `data.reversal`, and each entry
+of a checkout session's `transaction.reversals` (once paid; an unpaid session's
+`transaction` is nil), carries open-string `kind`, `status` and `resolution`,
+with the values known today in `Manza::Reversal`. Payment links and checkout
+sessions carry `reversed_amount`.
+
+## Listen sessions (beta)
+
+A copy of the entity's webhook events streamed to a local tool, with no public
+endpoint (what `manza listen` uses). Needs the `webhook_listeners:write` scope
+(`Manza::Resources::WebhookListeners::SCOPE`); `authorizer: true` also mirrors
+transfer-authorization challenges and needs `transfers:authorize`. Beta: this
+surface may change in a minor release.
+
+```crystal
+listener = client.webhook_listeners.create(events: ["payment_link.paid"]) # [] = every event; 12h session
+secret = listener.body["signing_secret"].as_s
+
+# `stream` blocks until the session ends: close it from elsewhere, e.g. on Ctrl-C.
+# The server then sends listener_closed and `stream` returns.
+Signal::INT.trap { client.webhook_listeners.close(listener.body["id"].as_s) }
+
+begin
+  client.webhook_listeners.stream(listener) do |event|
+    case event
+    when Manza::ListenerEvent # id (delivery), event_type, event_id, body (the exact JSON text), stream_id
+      timestamp = Time.utc.to_unix
+      signature = Manza::Webhook.sign(event.body, timestamp, secret)
+      # POST event.body to the local server with X-Manza-Signature / X-Manza-Timestamp
+    when Manza::ListenerClosed # reason: closed, revoked or key_changed; the stream ends here
+      STDERR.puts "listen session #{event.reason}"
+    end
+  end
+ensure
+  # A stream that raised leaves the session open, holding one of the entity's
+  # 10 slots for 12 hours. A session already closed answers not_found; any
+  # other failure is reported without masking the stream's own exception.
+  begin
+    client.webhook_listeners.close(listener.body["id"].as_s)
+  rescue ex : Manza::Error | Manza::ConnectionError
+    unless ex.is_a?(Manza::Error) && ex.kind == "not_found"
+      STDERR.puts "could not close listen session: #{ex.message}"
+    end
+  end
+end
+```
+
+`stream` blocks until the session ends and returns the `Manza::ListenerClosed`.
+It reconnects a dropped connection with `Last-Event-ID` (0.5s to 10s backoff,
+honouring a 429's `Retry-After`), so no frame the server still keeps (about 5
+minutes) is lost or repeated; pass `last_event_id` to resume after a
+`stream_id` from an earlier run. It raises, ending the stream, on a refused
+connect (`Manza::Error` with the status's `kind`: `forbidden` for the API's
+403, which also answers a reconnect to an expired session, `authentication`
+for a 401, and on the first connect `rate_limit` or `server` too), on a first
+connect that fails (`Manza::ConnectionError`), and on a malformed frame. The
+stream is read on the client's base URL (an absolute `stream_url` gives only
+its path and query), so the API key never leaves the API host, and a redirect
+is never followed.
 
 ## Machine-authorized transfers
 
@@ -177,7 +246,10 @@ Non-2xx responses raise `Manza::Error` with `status`, `kind`
 `request_id`, and `retry_after` for 429s. 400 and 422 are both
 `validation`. 409 raises `Manza::ConflictError` (`kind` `conflict`), which
 adds `payment_id` — for a duplicate `client_reference`, the draft that
-already holds it. A 422 whose `type` is `plan_limit_reached` raises
+already holds it. A 403 whose `type` is `entity_restricted` raises
+`Manza::EntityRestrictedError` (`kind` `forbidden`): staff keep the entity
+read-only and every endpoint refuses until they lift it. A 422 whose `type` is
+`plan_limit_reached` raises
 `Manza::PlanLimitReachedError` (`kind` `validation`), which adds
 `limit_kind` (what the plan caps, e.g. `invoices`: the API's
 `error.kind`), `current` and `max`; retrying does not help until the plan
