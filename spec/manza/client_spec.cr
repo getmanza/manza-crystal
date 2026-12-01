@@ -65,6 +65,13 @@ describe Manza::Client do
     end
   end
 
+  it "exposes the webhook delivery and listen-session resources" do
+    client = Manza::Client.new(api_key: "test", base_url: "http://127.0.0.1:1")
+
+    client.webhook_deliveries.should be_a(Manza::Resources::WebhookDeliveries)
+    client.webhook_listeners.should be_a(Manza::Resources::WebhookListeners)
+  end
+
   it "defaults to the Manza production host" do
     Manza::Client::DEFAULT_BASE_URL.should eq("https://ma.manza.finance")
   end
@@ -96,6 +103,35 @@ describe Manza::Client do
       with_stub(409, %({"error":{"type":"conflict","message":"nope"}})) do |stub|
         error = expect_raises(Manza::ConflictError) { stub.client.payments.create(amount: "10.00") }
         error.payment_id.should be_nil
+      end
+    end
+
+    # The API's body verbatim (getmanza/app app/controllers/api/base_controller.rb),
+    # sent on every endpoint while staff keep the entity read-only.
+    it "maps 403 entity_restricted to EntityRestrictedError, kind forbidden" do
+      with_stub(403, %({"error":{"type":"entity_restricted","message":"Entity is restricted"}})) do |stub|
+        error = expect_raises(Manza::EntityRestrictedError) { stub.client.entity.get }
+        error.is_a?(Manza::Error).should be_true
+        error.status.should eq(403)
+        error.kind.should eq("forbidden")
+        error.type.should eq("entity_restricted")
+        error.message.should eq("Entity is restricted")
+      end
+    end
+
+    it "keeps any other 403 a plain forbidden error" do
+      with_stub(403, %({"error":{"type":"insufficient_scope","message":"Missing scope"}})) do |stub|
+        error = expect_raises(Manza::Error) { stub.client.entity.get }
+        error.should_not be_a(Manza::EntityRestrictedError)
+        error.kind.should eq("forbidden")
+      end
+    end
+
+    it "keeps entity_restricted on another status a plain error of that status's kind" do
+      with_stub(422, %({"error":{"type":"entity_restricted","message":"odd"}})) do |stub|
+        error = expect_raises(Manza::Error) { stub.client.entity.get }
+        error.should_not be_a(Manza::EntityRestrictedError)
+        error.kind.should eq("validation")
       end
     end
 

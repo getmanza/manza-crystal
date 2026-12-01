@@ -5,6 +5,7 @@ require "./support/fixture_ids"
 require "./support/replay_server"
 require "./support/stub_server"
 require "./support/route_stub"
+require "./support/sse_stub_server"
 
 # Starts a replay server for the given cassettes, yields a client
 # pointed at it, and fails loudly (via `ReplayServer#close`) when any

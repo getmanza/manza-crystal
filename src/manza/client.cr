@@ -24,7 +24,10 @@ module Manza
     getter payment_links : Resources::PaymentLinks { Resources::PaymentLinks.new(self) }
     getter payments : Resources::Payments { Resources::Payments.new(self) }
     getter transfer_authorizer : Resources::TransferAuthorizer { Resources::TransferAuthorizer.new(self) }
+    getter webhook_deliveries : Resources::WebhookDeliveries { Resources::WebhookDeliveries.new(self) }
     getter webhook_endpoints : Resources::WebhookEndpoints { Resources::WebhookEndpoints.new(self) }
+    # Listen sessions (beta).
+    getter webhook_listeners : Resources::WebhookListeners { Resources::WebhookListeners.new(self) }
 
     # Deprecated alias of `#payments`, kept until a later major: returns the
     # same resource, which calls `/api/payments`.
@@ -99,6 +102,43 @@ module Manza
     # :nodoc:
     def delete(path : String) : Response
       request("DELETE", path)
+    end
+
+    # :nodoc:
+    #
+    # Opens the GET of a listen session's event stream and yields the
+    # response with its body unread (`WebhookListenerStream` reads it).
+    # Always on this client's base URL: `target` is a path and query only,
+    # so the API key never goes to another host, and a redirect is never
+    # followed. A fresh connection each call, so `HTTP::Client` never
+    # re-sends the request on its own. Transport errors propagate as
+    # `HTTP::Client` raises them.
+    def open_stream(target : String, last_event_id : String?, read_timeout : Time::Span,
+                    & : HTTP::Client::Response ->) : Nil
+      headers = HTTP::Headers{
+        "Authorization" => "Bearer #{@api_key}",
+        "User-Agent"    => "manza-crystal/#{VERSION}",
+        "Accept"        => "text/event-stream",
+        "Cache-Control" => "no-cache",
+        # A compressed stream would be buffered by the decoder.
+        "Accept-Encoding" => "identity",
+      }
+      if version = @api_version
+        headers["Manza-Version"] = version
+      end
+      if id = last_event_id
+        headers["Last-Event-ID"] = id
+      end
+
+      http = HTTP::Client.new(URI.parse(@base_url))
+      http.connect_timeout = {@timeout, 10.seconds}.min
+      http.read_timeout = read_timeout
+      http.write_timeout = @timeout
+      begin
+        http.get("/" + target.lstrip('/'), headers: headers) { |response| yield response }
+      ensure
+        http.close
+      end
     end
 
     private def perform(method : String, target : String, headers : HTTP::Headers, body : String?) : HTTP::Client::Response

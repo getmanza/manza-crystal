@@ -73,6 +73,10 @@ module Manza
         )
       end
 
+      if status == 403 && error_type == "entity_restricted"
+        return EntityRestrictedError.new(message, status, kind, error_type, param, request_id, retry_after, body)
+      end
+
       new(message, status, kind, error_type, param, request_id, retry_after, body)
     end
 
@@ -133,5 +137,11 @@ module Manza
                    *, @limit_kind : String? = nil, @current : Int64? = nil, @max : Int64? = nil)
       super(message, status, kind, type, param, request_id, retry_after, body)
     end
+  end
+
+  # 403 with `type` "entity_restricted" (`kind` "forbidden"): staff keep the
+  # entity read-only, so every endpoint refuses until the restriction is
+  # lifted. Retrying does not help; contact Manza support.
+  class EntityRestrictedError < Error
   end
 end

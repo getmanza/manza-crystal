@@ -7,6 +7,104 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-01
+
+Ports manza-ruby 2.1.0 (getmanza/manza-ruby#31), synced to the Manza API at
+getmanza/app `f9c74dc9df` (API version still `2026-11-13`, no request
+migrations). Additive: no SDK signature changed.
+
+### Added
+
+- `client.webhook_deliveries`: `list(endpoint_id, status:, limit:, cursor:)`
+  (`GET /api/webhook_endpoints/:id/deliveries`, a `Manza::Page`; `status`
+  failed, pending or succeeded, any other a 400 `Manza::Error` with `kind`
+  `validation` and `param` `status`), `get(id)` (adds `payload` and
+  `response_body`) and `retry(id)` (202 `{delivery_id, status: "queued"}`; a
+  delivery that has not failed, a disabled endpoint or a closed transfer
+  challenge raises a 422 `Manza::Error`, `type` `state_error`).
+  `Manza::Resources::WebhookDeliveries::STATUSES` names the statuses.
+- `client.webhook_endpoints.retry_failed(id)`: queues the endpoint's failed
+  deliveries of the last 7 days (at most 500), 202 `{status: "queued", count}`;
+  a disabled endpoint raises a 422 `state_error`.
+- **Beta:** listen sessions. `client.webhook_listeners.create(events:,
+  authorizer:)` (201 `{id, events, authorizer, expires_at, stream_url,
+  signing_secret}`), `close(id)` (`DELETE`, 204), and `stream(listener,
+  last_event_id) { |event| }`, which reads the session's server-sent event
+  stream over stdlib `HTTP::Client` and yields a `Manza::ListenerEvent` (`id`,
+  `event_type`, `event_id`, `body` as the exact JSON text, `stream_id`) per
+  `webhook` frame, then a `Manza::ListenerClosed` (`id`, `reason`) that ends
+  the stream and is returned. `listener` is the create `Response`, its body,
+  or the `stream_url`. A dropped connection is reopened with `Last-Event-ID`
+  (backoff 0.5s to 10s, at least a 429's `Retry-After`); a refused connect
+  (`Manza::Error` with the status's `kind`; a 3xx is never followed), a first
+  connect that fails (`Manza::ConnectionError`), a 2xx that is not
+  `text/event-stream` or a malformed frame (a `webhook` frame missing a
+  non-empty `id`, `event_type`, `event_id` or `body`, or a `listener_closed`
+  frame whose data is not a JSON object; both `Manza::Error` with `kind`
+  `api` and the stream's status) raises. The stream is read on the client's
+  base URL: an absolute `stream_url` gives only its path and query, so the API
+  key never leaves the API host (staging answers `stream_url` on
+  `staging.zazu.ma` to a client on `ma.manza.dev`). Needs the new API key
+  scope `webhook_listeners:write`
+  (`Manza::Resources::WebhookListeners::SCOPE`). Mirrors manza-ruby's
+  `stream`, except that Crystal takes a block only (no `Enumerator` form).
+- `Manza::EntityRestrictedError < Manza::Error`, raised for a 403 whose
+  `type` is `entity_restricted` (`kind` stays `forbidden`): staff keep the
+  entity read-only and every endpoint refuses until they lift it. The 12th
+  error class (manza-ruby's `EntityRestrictedError < ForbiddenError`; Crystal
+  has no `ForbiddenError`, a 403 is the `forbidden` kind).
+- `Manza::WebhookEvents` constants for the reversal events:
+  `payment_link.refunded`, `payment_link.charged_back`,
+  `payment_link.dispute_opened`, `checkout_session.refunded`,
+  `checkout_session.charged_back` and `checkout_session.dispute_opened`
+  (`dispute_opened` South Africa only; each is sent only to an endpoint
+  subscribed to it by name). `Manza::Reversal` names the known `kind`
+  (`refund`, `chargeback`), `status` (`pending`, `completed`, `cancelled`)
+  and `resolution` (`won`) values; all three stay open strings.
+- Documented: `reversed_amount` (a decimal string) on payment links and
+  checkout sessions, and `transaction.reversals` on checkout sessions; the
+  SDK passes them through unchanged.
+
+### Server behaviour
+
+The API changed these without a wire-shape change; the SDK is unchanged.
+
+- `invoices.send` on an invoice without a usable `send_to_email` raises a
+  422 `Manza::Error` (`kind` `validation`, `param` `send_to_email`) and
+  leaves the invoice as it was (it used to be marked `sent`). An `overdue`
+  invoice can be sent: it stays `overdue` and gets `sent_at`.
+- `invoices.create` (and `credit_note`) with a key holding
+  `invoices:auto_approve` and no `send_to_email` answers `status: approved`
+  with `sent_at: null` (it used to answer `sent`).
+- `invoices.mark_as_paid` takes an unsent `approved` invoice.
+- Credit notes: `due_date` is always null (an update that sets one is a 422),
+  `status` is one of draft, pending_approval, declined, approved, sent or
+  cancelled, `mark_as_paid` raises a 422 `state_error`, and cancelling one in
+  `pending_approval` raises a 422 `state_error`.
+- An invoice `reference` over 64 characters raises a 422 `Manza::Error` with
+  `param` `reference`.
+- A South African sole trader without a CIPC number can invoice.
+- Transactions: `source_type` may be `bill_payment` (Morocco), and
+  `transaction_type` may be `Bill Payment`, `Mobile Top-up`, `Card Payment
+  Refund`, `Card Payment Reversed` or `Card Payment Reversal Undone`.
+- The 403s "API access not enabled" and "Feature not enabled" for the API,
+  webhooks, payment links and invoicing are gone, as is the flag that gated
+  `transfer_method` `instant` in Morocco: `instant` is now always accepted
+  there (`standard` still is too). The `ip_not_allowed` 403 has a new message.
+
+### Changed
+
+- Cassettes are pinned to manza-ruby `v2.1.0` (`cassettes-v2.1.0.tar.gz`).
+  Every cassette is re-recorded; `invoices/create` now sends `issue_date`
+  `2026-12-01` and `due_date` `2026-12-31`. New cassettes replayed:
+  `webhook_deliveries/list`, `list_invalid_status`, `get`,
+  `retry_not_failed`; `webhook_endpoints/retry_failed`,
+  `retry_failed_disabled`; `webhook_listeners/create`, `close`;
+  `invoices/create_long_reference`. The stream has no cassette:
+  `spec/manza/webhook_listener_stream_spec.cr` specs it against a local
+  socket (`spec/support/sse_stub_server.cr`).
+- `FIXTURE_IDS` gains `MANZA_FIXTURE_WEBHOOK_DELIVERY_ID`, as in manza-ruby.
+
 ## [2.0.0] - 2026-11-14
 
 Ports manza-ruby 2.0.0, synced to the Manza API at getmanza/app

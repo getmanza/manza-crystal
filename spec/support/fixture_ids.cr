@@ -15,9 +15,13 @@ FIXTURE_IDS = {
   "MANZA_FIXTURE_ENABLED_WEBHOOK_ID"          => "fixture-enabled-webhook-id",
   "MANZA_FIXTURE_DISABLED_WEBHOOK_ID"         => "fixture-disabled-webhook-id",
   "MANZA_FIXTURE_DELETABLE_WEBHOOK_ID"        => "fixture-deletable-webhook-id",
-  "MANZA_FIXTURE_CHECKOUT_SESSION_ID"         => "fixture-checkout-session-id",
-  "MANZA_FIXTURE_BENEFICIARY_ID"              => "fixture-beneficiary-id",
-  "MANZA_FIXTURE_TRANSFER_DRAFT_ID"           => "fixture-transfer-draft-id",
+  # The test ping the seed sends to MANZA_FIXTURE_WEBHOOK_ID. Still pending
+  # (or succeeded) at record time: a delivery fails only after its last
+  # retry, about 28h later.
+  "MANZA_FIXTURE_WEBHOOK_DELIVERY_ID" => "fixture-webhook-delivery-id",
+  "MANZA_FIXTURE_CHECKOUT_SESSION_ID" => "fixture-checkout-session-id",
+  "MANZA_FIXTURE_BENEFICIARY_ID"      => "fixture-beneficiary-id",
+  "MANZA_FIXTURE_TRANSFER_DRAFT_ID"   => "fixture-transfer-draft-id",
   # The discovered beneficiary's default bank account, marked a
   # trusted payee once by hand so machine-authorized drafts can
   # target it.
