@@ -64,7 +64,9 @@ module Manza
         case name
         when "event" then @event = value
         when "data"  then @data << value
-        when "id"    then @id = value unless value.includes?('\0')
+          # An id a header cannot carry (NUL, CR, any control character) is
+          # ignored: resuming with it would fail on every reconnect.
+        when "id" then @id = value unless value.each_char.any?(&.control?)
         end
       end
 
@@ -248,8 +250,8 @@ module Manza
       end
       path = uri.path.lstrip('/')
       raise Manza::ArgumentError.new("webhook listener stream_url has no path") if path.empty?
-      if @stream_url.each_char.any? { |char| char.whitespace? || char.control? }
-        raise Manza::ArgumentError.new("webhook listener stream_url holds whitespace or control characters")
+      if @stream_url.each_char.any? { |char| !char.ascii? || char.whitespace? || char.control? }
+        raise Manza::ArgumentError.new("webhook listener stream_url holds whitespace, control or non-ASCII characters")
       end
 
       query = uri.query

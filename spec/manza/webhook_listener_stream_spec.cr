@@ -146,6 +146,21 @@ describe Manza::WebhookListenerStream do
     end
   end
 
+  # A header cannot carry it, so resuming with it would fail on every
+  # reconnect: the frame keeps the last good id instead.
+  it "ignores a frame id holding a control character, resuming after the last good one" do
+    bad_id = "id: 4\rX\nevent: webhook\ndata: #{webhook_data(id: "dlv_4")}\n\n"
+    with_sse_server(
+      SseStubServer.stream(webhook_frame("1"), bad_id),
+      SseStubServer.stream(closed_frame)
+    ) do |server|
+      items = collect(stream_for(server))
+
+      items.compact_map { |item| item.stream_id if item.is_a?(Manza::ListenerEvent) }.should eq(["1", "1"])
+      server.requests.map(&.headers["Last-Event-ID"]?).should eq([nil, "1"])
+    end
+  end
+
   it "backs off, doubling, through drops, a 429's Retry-After and a 5xx once the stream has opened" do
     with_sse_server(
       SseStubServer.stream(": heartbeat\n\n"),
@@ -304,10 +319,11 @@ describe Manza::WebhookListenerStream do
     end
   end
 
-  it "refuses a blank stream_url, one without a path, or one with whitespace or control characters, before connecting" do
+  it "refuses a blank stream_url, one without a path, or one with whitespace, control or non-ASCII characters, before connecting" do
     with_sse_server(SseStubServer.stream(closed_frame)) do |server|
       ["", "https://elsewhere.example", "https://elsewhere.example?token=1", "?token=1",
-       "/api/webhook_listeners/stream/a b", "/api/webhook_listeners/stream/a\r\nX-Injected: 1"].each do |url|
+       "/api/webhook_listeners/stream/a b", "/api/webhook_listeners/stream/a\r\nX-Injected: 1",
+       "/api/webhook_listeners/stream/tök"].each do |url|
         expect_raises(Manza::ArgumentError) { stream_for(server, url: url).each { } }
       end
       server.requests.should be_empty

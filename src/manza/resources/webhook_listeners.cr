@@ -11,9 +11,19 @@ module Manza
     # # `stream` blocks until the session ends: close it from elsewhere (a
     # # signal handler, another fiber); the stream then ends on listener_closed.
     # Signal::INT.trap { manza.webhook_listeners.close(listener.body["id"].as_s) }
-    # manza.webhook_listeners.stream(listener) do |event|
-    #   next unless event.is_a?(Manza::ListenerEvent)
-    #   # POST event.body to the local server, signed with listener.body["signing_secret"]
+    # begin
+    #   manza.webhook_listeners.stream(listener) do |event|
+    #     next unless event.is_a?(Manza::ListenerEvent)
+    #     # POST event.body to the local server, signed with listener.body["signing_secret"]
+    #   end
+    # ensure
+    #   # A stream that raised leaves the session open (one of 10 slots, 12 hours).
+    #   begin
+    #     manza.webhook_listeners.close(listener.body["id"].as_s)
+    #   rescue ex : Manza::Error | Manza::ConnectionError
+    #     # not_found: already closed; report anything else, keeping the stream's exception
+    #     STDERR.puts ex.message unless ex.is_a?(Manza::Error) && ex.kind == "not_found"
+    #   end
     # end
     # ```
     #
@@ -76,7 +86,7 @@ module Manza
       #   `id`, `event_type`, `event_id` and `body`, or a `listener_closed`
       #   frame whose data is not a JSON object;
       # - `Manza::ArgumentError` when `stream_url` is blank, has no path, or
-      #   holds whitespace or control characters.
+      #   holds whitespace, control or non-ASCII characters.
       #
       # The stream is always read on the client's base URL: an absolute
       # `stream_url` gives only its path and query, so the API key never

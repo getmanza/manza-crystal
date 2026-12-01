@@ -97,10 +97,14 @@ begin
   end
 ensure
   # A stream that raised leaves the session open, holding one of the entity's
-  # 10 slots for 12 hours. A session already closed answers not_found.
+  # 10 slots for 12 hours. A session already closed answers not_found; any
+  # other failure is reported without masking the stream's own exception.
   begin
     client.webhook_listeners.close(listener.body["id"].as_s)
-  rescue Manza::Error
+  rescue ex : Manza::Error | Manza::ConnectionError
+    unless ex.is_a?(Manza::Error) && ex.kind == "not_found"
+      STDERR.puts "could not close listen session: #{ex.message}"
+    end
   end
 end
 ```
