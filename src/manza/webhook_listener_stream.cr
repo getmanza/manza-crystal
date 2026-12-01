@@ -124,6 +124,9 @@ module Manza
     def each(& : Item ->) : ListenerClosed
       target = target_path
       backoff = BACKOFF_INITIAL
+      # Each call starts afresh: only a connect of this call that opened
+      # makes a later transport failure a dropped stream.
+      @opened = false
       loop do
         wait = backoff
         @delivered = false
@@ -190,7 +193,13 @@ module Manza
         end
       end
       closed
-    rescue ex : IO::Error | OpenSSL::Error
+    rescue ex : CallerError | Error
+      raise ex
+    rescue ex
+      # A transport failure: IO and TLS errors, and what `HTTP::Client`
+      # raises for an answer that is not HTTP (a plain `Exception` or
+      # `::ArgumentError` from its status-line and header parsing). The
+      # caller's exceptions arrive wrapped in CallerError, never here.
       raise ConnectionError.new("Stream connection failed: #{ex.message}") unless streaming
 
       nil
@@ -239,6 +248,9 @@ module Manza
       end
       path = uri.path.lstrip('/')
       raise Manza::ArgumentError.new("webhook listener stream_url has no path") if path.empty?
+      if @stream_url.each_char.any? { |char| char.whitespace? || char.control? }
+        raise Manza::ArgumentError.new("webhook listener stream_url holds whitespace or control characters")
+      end
 
       query = uri.query
       query && !query.empty? ? "/#{path}?#{query}" : "/#{path}"

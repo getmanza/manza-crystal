@@ -4,7 +4,7 @@ module Manza
     # sessions are created and inspected by id. Status is one of `open`,
     # `processing`, `clearing`, `complete`, `expired`. Responses carry
     # `settled_at`, `reversed_amount` (a decimal string: what refunds and
-    # chargebacks took back) and the paying `transaction`, whose
+    # chargebacks took back) and, once paid, the `transaction`, whose
     # `reversals` lists each refund or chargeback (see `Manza::Reversal`).
     class CheckoutSessions < Base
       # POST /api/checkout_sessions

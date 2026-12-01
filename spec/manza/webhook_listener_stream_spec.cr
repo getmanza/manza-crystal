@@ -4,9 +4,10 @@ require "../spec_helper"
 # there is no cassette for server-sent events. Only create and close replay
 # cassettes (resources_spec.cr). Mirrors manza-ruby's
 # spec/manza/webhook_listener_stream_spec.rb.
-private TOKEN_PATH  = "/api/webhook_listeners/stream/signed-token"
-private BODY_JSON   = %({"event":"payment_link.paid","event_id":"evt_1","data":{"id":"pl_1"}})
-private CLOSED_DATA = %({"id":"whl_1","reason":"closed"})
+private TOKEN_PATH     = "/api/webhook_listeners/stream/signed-token"
+private BODY_JSON      = %({"event":"payment_link.paid","event_id":"evt_1","data":{"id":"pl_1"}})
+private CLOSED_DATA    = %({"id":"whl_1","reason":"closed"})
+private MAX_RECONNECTS = 20
 
 private def closed_frame : String
   SseStubServer.frame(event: "listener_closed", data: CLOSED_DATA)
@@ -30,6 +31,8 @@ end
 private def stream_for(server : SseStubServer, url = TOKEN_PATH, last_event_id : String? = nil,
                        waits = [] of Time::Span) : Manza::WebhookListenerStream
   sleeper = ->(span : Time::Span) do
+    # A stream that never ends must not reconnect forever (see `within`).
+    raise "more than #{MAX_RECONNECTS} reconnects" if waits.size >= MAX_RECONNECTS
     waits << span
     Fiber.yield
   end
@@ -186,6 +189,35 @@ describe Manza::WebhookListenerStream do
     end
   end
 
+  it "starts afresh on a second call: a failed first connect raises again, never taken for a drop" do
+    with_sse_server(SseStubServer.stream(webhook_frame("1")), SseStubServer.stream(closed_frame)) do |server|
+      stream = stream_for(server)
+      stream.each { }
+      server.close
+
+      expect_raises(Manza::ConnectionError) { stream.each { } }
+    end
+  end
+
+  it "retries a reconnect answered with something that is not HTTP" do
+    garbage = ->(socket : TCPSocket) { socket << "garbage\r\n\r\n"; socket.flush; nil }
+    with_sse_server(SseStubServer.stream(webhook_frame("1")), garbage, SseStubServer.stream(closed_frame)) do |server|
+      waits = [] of Time::Span
+      result = stream_for(server, waits: waits).each { }
+
+      result.should eq(Manza::ListenerClosed.new("whl_1", "closed"))
+      server.requests.size.should eq(3)
+    end
+  end
+
+  it "raises ConnectionError when the first connect is answered with something that is not HTTP" do
+    garbage = ->(socket : TCPSocket) { socket << "garbage\r\n\r\n"; socket.flush; nil }
+    with_sse_server(garbage) do |server|
+      expect_raises(Manza::ConnectionError) { stream_for(server).each { } }
+      server.requests.size.should eq(1)
+    end
+  end
+
   it "raises ConnectionError when the first connect fails" do
     closed = TCPServer.new("127.0.0.1", 0)
     port = closed.local_address.port
@@ -199,7 +231,8 @@ describe Manza::WebhookListenerStream do
 
   # HTTP::Client retries a request once by itself on a reused connection;
   # the stream must never re-send on its own, or a drop re-sends the GET
-  # without Last-Event-ID and repeats frames.
+  # without Last-Event-ID and repeats frames. (Stdlibs before the current
+  # one also re-send once on a fresh connection; CI runs the latest.)
   it "never lets HTTP::Client re-send the request on its own" do
     hang_up = ->(_socket : TCPSocket) { nil }
     with_sse_server(hang_up, hang_up) do |server|
@@ -271,9 +304,10 @@ describe Manza::WebhookListenerStream do
     end
   end
 
-  it "refuses a blank stream_url, or one without a path, before connecting" do
+  it "refuses a blank stream_url, one without a path, or one with whitespace or control characters, before connecting" do
     with_sse_server(SseStubServer.stream(closed_frame)) do |server|
-      ["", "https://elsewhere.example", "https://elsewhere.example?token=1", "?token=1"].each do |url|
+      ["", "https://elsewhere.example", "https://elsewhere.example?token=1", "?token=1",
+       "/api/webhook_listeners/stream/a b", "/api/webhook_listeners/stream/a\r\nX-Injected: 1"].each do |url|
         expect_raises(Manza::ArgumentError) { stream_for(server, url: url).each { } }
       end
       server.requests.should be_empty

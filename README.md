@@ -80,18 +80,29 @@ surface may change in a minor release.
 listener = client.webhook_listeners.create(events: ["payment_link.paid"]) # [] = every event; 12h session
 secret = listener.body["signing_secret"].as_s
 
-client.webhook_listeners.stream(listener) do |event|
-  case event
-  when Manza::ListenerEvent # id (delivery), event_type, event_id, body (the exact JSON text), stream_id
-    timestamp = Time.utc.to_unix
-    signature = Manza::Webhook.sign(event.body, timestamp, secret)
-    # POST event.body to the local server with X-Manza-Signature / X-Manza-Timestamp
-  when Manza::ListenerClosed # reason: closed, revoked or key_changed; the stream ends here
-    STDERR.puts "listen session #{event.reason}"
+# `stream` blocks until the session ends: close it from elsewhere, e.g. on Ctrl-C.
+# The server then sends listener_closed and `stream` returns.
+Signal::INT.trap { client.webhook_listeners.close(listener.body["id"].as_s) }
+
+begin
+  client.webhook_listeners.stream(listener) do |event|
+    case event
+    when Manza::ListenerEvent # id (delivery), event_type, event_id, body (the exact JSON text), stream_id
+      timestamp = Time.utc.to_unix
+      signature = Manza::Webhook.sign(event.body, timestamp, secret)
+      # POST event.body to the local server with X-Manza-Signature / X-Manza-Timestamp
+    when Manza::ListenerClosed # reason: closed, revoked or key_changed; the stream ends here
+      STDERR.puts "listen session #{event.reason}"
+    end
+  end
+ensure
+  # A stream that raised leaves the session open, holding one of the entity's
+  # 10 slots for 12 hours. A session already closed answers not_found.
+  begin
+    client.webhook_listeners.close(listener.body["id"].as_s)
+  rescue Manza::Error
   end
 end
-
-client.webhook_listeners.close(listener.body["id"].as_s)
 ```
 
 `stream` blocks until the session ends and returns the `Manza::ListenerClosed`.

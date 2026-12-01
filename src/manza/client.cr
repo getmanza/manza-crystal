@@ -110,8 +110,10 @@ module Manza
     # response with its body unread (`WebhookListenerStream` reads it).
     # Always on this client's base URL: `target` is a path and query only,
     # so the API key never goes to another host, and a redirect is never
-    # followed. A fresh connection each call, so `HTTP::Client` never
-    # re-sends the request on its own. Transport errors propagate as
+    # followed. A fresh connection each call, so current `HTTP::Client`
+    # never re-sends the request on its own (older stdlibs re-send once when
+    # the server hangs up before answering: the same headers, so no frame
+    # is repeated, only one extra connect). Transport errors propagate as
     # `HTTP::Client` raises them.
     def open_stream(target : String, last_event_id : String?, read_timeout : Time::Span,
                     & : HTTP::Client::Response ->) : Nil

@@ -119,6 +119,13 @@ describe Manza::Client do
       end
     end
 
+    it "defaults the EntityRestrictedError message when the 403 carries none" do
+      with_stub(403, %({"error":{"type":"entity_restricted"}})) do |stub|
+        error = expect_raises(Manza::EntityRestrictedError) { stub.client.entity.get }
+        error.message.should eq("Entity is restricted")
+      end
+    end
+
     it "keeps any other 403 a plain forbidden error" do
       with_stub(403, %({"error":{"type":"insufficient_scope","message":"Missing scope"}})) do |stub|
         error = expect_raises(Manza::Error) { stub.client.entity.get }

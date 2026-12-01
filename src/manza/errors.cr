@@ -74,7 +74,7 @@ module Manza
       end
 
       if status == 403 && error_type == "entity_restricted"
-        return EntityRestrictedError.new(message, status, kind, error_type, param, request_id, retry_after, body)
+        return EntityRestrictedError.new(payload.try(&.["message"]?).try(&.as_s?) || "Entity is restricted", status, kind, error_type, param, request_id, retry_after, body)
       end
 
       new(message, status, kind, error_type, param, request_id, retry_after, body)

@@ -15,6 +15,7 @@ class SseStubServer
   record Request, path : String, headers : HTTP::Headers
 
   getter requests = [] of Request
+  @sockets = [] of TCPSocket
 
   # A script that opens an event stream and writes each part, flushing
   # between them, then drops the connection.
@@ -61,13 +62,17 @@ class SseStubServer
     "http://127.0.0.1:#{@port}"
   end
 
+  # Stops listening and drops every open connection, so a stream still
+  # reading (a spec that timed out) gets an error instead of hanging on.
   def close
     @server.close unless @server.closed?
+    @sockets.each { |socket| socket.close unless socket.closed? }
   end
 
   private def serve(scripts : Array(Script))
     scripts.each do |script|
       socket = @server.accept? || return
+      @sockets << socket
       begin
         @requests << read_request(socket)
         script.call(socket)
@@ -90,7 +95,11 @@ class SseStubServer
 end
 
 # Runs the block in its own fiber and fails it after `span`: `crystal spec`
-# has no timeout, and a stream that never ends would hang the suite.
+# has no timeout, and a stream that never ends would hang the suite. Crystal
+# cannot cancel a fiber, so a timed-out block is stopped by its own bounds:
+# `with_sse_server` closes the server's connections, and the stream specs'
+# sleeper raises after MAX_RECONNECTS. A fiber left behind does not keep the
+# process alive (it exits with the main fiber).
 def within(span : Time::Span, &block : ->)
   done = Channel(Exception?).new(1)
   spawn do
